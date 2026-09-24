@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for f in gradlew Dockerfile settings.gradle; do
+          for f in gradlew settings.gradle; do
             if [ ! -f "$f" ]; then
               echo "::error file=$f::Missing $f at repo root (xem quy ước trong ci-workflows/README.md)"
               missing=1
@@ -95,6 +95,33 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew ${{ inputs.gradle-tasks }} --no-daemon
+
+      # Service không có Dockerfile riêng → dùng Dockerfile chung (job docker) với boot jar build ở đây.
+      # Nhận diện boot jar qua manifest (Spring-Boot-Version), không phụ thuộc tên module/tên file.
+      - name: Collect Spring Boot jar
+        if: hashFiles('Dockerfile') == ''
+        run: |
+          set -euo pipefail
+          mapfile -t jars < <(
+            find . -path '*/build/libs/*.jar' -not -path './.gradle/*' | while read -r j; do
+              if unzip -p "$j" META-INF/MANIFEST.MF 2>/dev/null | grep -q '^Spring-Boot-Version:'; then echo "$j"; fi
+            done
+          )
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "::error::Cần đúng 1 Spring Boot jar trong */build/libs (tìm thấy ${#jars[@]}: ${jars[*]:-none}). Kiểm tra gradle-tasks có chạy bootJar không."
+            exit 1
+          fi
+          echo "Boot jar: ${jars[0]}"
+          mkdir -p image-ctx
+          cp "${jars[0]}" image-ctx/app.jar
+
+      - name: Upload Spring Boot jar
+        if: hashFiles('Dockerfile') == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: image-ctx/app.jar
+          retention-days: 1
 
       - name: Upload test reports
         if: failure()
@@ -124,6 +151,36 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           if [ "$IS_RELEASE" = "true" ]; then echo "pushed=$image" >> "$GITHUB_OUTPUT"; fi
 
+      # Dockerfile chung cho mọi service; service tự có Dockerfile ở root thì dùng file đó (context = repo).
+      - name: Download Spring Boot jar
+        if: hashFiles('Dockerfile') == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: app-jar
+          path: image-ctx
+
+      - name: Prepare build context
+        id: ctx
+        env:
+          JAVA_VERSION: ${{ inputs.java-version }}
+        run: |
+          set -euo pipefail
+          if [ -f Dockerfile ]; then
+            echo "Dùng Dockerfile của service"
+            echo "context=." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cat > image-ctx/Dockerfile <<EOF
+          FROM eclipse-temurin:${JAVA_VERSION}-jre
+          WORKDIR /app
+          RUN useradd --system --uid 1001 app
+          COPY app.jar app.jar
+          USER app
+          EXPOSE 8080
+          ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+          EOF
+          echo "context=image-ctx" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Login to GHCR
@@ -137,7 +194,7 @@ jobs:
       - name: Build (PR) / Build & push (main)
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ steps.ctx.outputs.context }}
           push: ${{ env.IS_RELEASE == 'true' }}
           tags: ${{ steps.meta.outputs.image }}
           cache-from: type=gha,scope=${{ env.SERVICE_NAME }}

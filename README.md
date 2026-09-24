@@ -31,7 +31,7 @@ Workflow kiểm tra các điểm này ngay bước đầu và fail rõ ràng n�
 |---|---|
 | Tên repo = tên service trong `application-workload/services.yaml` | Dùng làm tên image và đường dẫn `env/<env>/<service>/` (override bằng input `service-name` nếu khác) |
 | `gradlew`, `settings.gradle` ở root | Build bằng `./gradlew build` |
-| `Dockerfile` ở root, tự build được từ source (multi-stage) | `docker build .` |
+| Build ra **đúng 1** Spring Boot jar (`*/build/libs/*.jar` có `Spring-Boot-Version` trong manifest) | Image dùng Dockerfile chung của workflow (`eclipse-temurin:<java-version>-jre`, user non-root, port 8080). Service **không** cần Dockerfile; nếu có `Dockerfile` ở root thì workflow dùng file đó thay thế |
 | JDK 21 | Override bằng input `java-version` |
 | `values.yaml` có `version: "..."` ở top-level | Workflow chỉ sửa đúng dòng này, giữ nguyên comment/format |
 
