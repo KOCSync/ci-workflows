@@ -1,0 +1,214 @@
+# Reusable CI/CD workflow dùng chung cho MỌI service (Java/Gradle + Docker) của CoreFlows.
+#
+# Luồng:
+#   PR vào main         : build + test → build thử Docker image (không push)
+#   Push/merge vào main : build + test → push ghcr.io/<owner>/<service>:<sha>
+#                         → bump `version` trong <gitops-repo>/env/<gitops-env>/<service>/values.yaml
+#                         → ArgoCD auto-sync.
+#
+# Service gọi (xem examples/service-caller.yml):
+#   jobs:
+#     ci:
+#       uses: VodyaSimp/ci-workflows/.github/workflows/service-ci.yml@v1
+#       permissions: { contents: read, packages: write }
+#       secrets: inherit
+
+name: service-ci
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: Tên service (trùng thư mục env/<env>/<service> trong repo GitOps). Mặc định = tên repo.
+        type: string
+        default: ''
+      java-version:
+        description: JDK dùng để build.
+        type: string
+        default: '21'
+      gradle-tasks:
+        description: Gradle task chạy ở bước build/test.
+        type: string
+        default: build
+      gitops-repo:
+        description: Repo GitOps chứa values.yaml.
+        type: string
+        default: VodyaSimp/application-workload
+      gitops-branch:
+        description: Branch ArgoCD theo dõi trong repo GitOps.
+        type: string
+        default: main
+      gitops-env:
+        description: Môi trường được auto-deploy khi merge vào main.
+        type: string
+        default: dev
+      deploy:
+        description: Tắt (false) để chỉ build + push image, không bump GitOps.
+        type: boolean
+        default: true
+    secrets:
+      GITOPS_TOKEN:
+        description: Token ghi được vào gitops-repo (Contents read/write). Chỉ cần khi push vào main.
+        required: false
+    outputs:
+      image:
+        description: Image đầy đủ đã push (rỗng với PR).
+        value: ${{ jobs.docker.outputs.image }}
+
+permissions:
+  contents: read
+
+env:
+  SERVICE_NAME: ${{ inputs.service-name || github.event.repository.name }}
+  IS_RELEASE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: service-ci-build-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check service conventions
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in gradlew Dockerfile settings.gradle; do
+            if [ ! -f "$f" ]; then
+              echo "::error file=$f::Missing $f at repo root (xem quy ước trong ci-workflows/README.md)"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Gradle ${{ inputs.gradle-tasks }}
+        run: |
+          chmod +x gradlew
+          ./gradlew ${{ inputs.gradle-tasks }} --no-daemon
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: '**/build/reports/tests/'
+          retention-days: 7
+
+  docker:
+    name: Docker image
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # Tag bất biến = full commit SHA; không dùng :latest (ArgoCD không thấy thay đổi, không rollback được)
+      - name: Resolve image
+        id: meta
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${SERVICE_NAME}:${GITHUB_SHA}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          if [ "$IS_RELEASE" = "true" ]; then echo "pushed=$image" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        if: env.IS_RELEASE == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (PR) / Build & push (main)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ env.IS_RELEASE == 'true' }}
+          tags: ${{ steps.meta.outputs.image }}
+          cache-from: type=gha,scope=${{ env.SERVICE_NAME }}
+          cache-to: type=gha,scope=${{ env.SERVICE_NAME }},mode=max
+
+  deploy:
+    name: Deploy ${{ inputs.gitops-env }} (GitOps bump)
+    needs: docker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.deploy
+    runs-on: ubuntu-latest
+    concurrency:
+      group: service-ci-deploy-${{ github.repository }}-${{ inputs.gitops-env }}
+      cancel-in-progress: false
+    steps:
+      - name: Check GITOPS_TOKEN
+        env:
+          GITOPS_TOKEN: ${{ secrets.GITOPS_TOKEN }}
+        run: |
+          if [ -z "$GITOPS_TOKEN" ]; then
+            echo "::error::Secret GITOPS_TOKEN chưa được set trong repo ${GITHUB_REPOSITORY} (hoặc caller thiếu 'secrets: inherit')"
+            exit 1
+          fi
+
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.gitops-repo }}
+          ref: ${{ inputs.gitops-branch }}
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
+
+      - name: Bump image version
+        working-directory: gitops
+        env:
+          TAG: ${{ github.sha }}
+          GITOPS_ENV: ${{ inputs.gitops-env }}
+          GITOPS_BRANCH: ${{ inputs.gitops-branch }}
+          GITOPS_REPO: ${{ inputs.gitops-repo }}
+        run: |
+          set -euo pipefail
+          FILE="env/${GITOPS_ENV}/${SERVICE_NAME}/values.yaml"
+          if [ ! -f "$FILE" ]; then
+            echo "::error::$FILE không tồn tại trong ${GITOPS_REPO} — thêm service vào services.yaml và tạo values.yaml trước"
+            exit 1
+          fi
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3 4 5; do
+            git pull --rebase --quiet origin "$GITOPS_BRANCH"
+            # Chỉ sửa đúng dòng `version:` để giữ nguyên comment/format (yq sẽ format lại cả file)
+            sed -i -E "s/^(version:[[:space:]]*)(\"[^\"]*\"|[^[:space:]#]+)/\1\"${TAG}\"/" "$FILE"
+            if ! grep -q "^version:[[:space:]]*\"${TAG}\"" "$FILE"; then
+              echo "::error::Không tìm thấy dòng 'version:' ở top-level của $FILE"
+              exit 1
+            fi
+            if git diff --quiet; then
+              echo "Version đã là ${TAG}, bỏ qua."
+              exit 0
+            fi
+            git commit -am "deploy(${GITOPS_ENV}): ${SERVICE_NAME} ${TAG:0:7}" \
+                       -m "Source: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+            if git push origin "HEAD:${GITOPS_BRANCH}"; then
+              echo "### Deployed ${SERVICE_NAME} → ${GITOPS_ENV}" >> "$GITHUB_STEP_SUMMARY"
+              echo "\`${FILE}\` → \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push bị từ chối (lần ${attempt}) — có service khác vừa push, thử lại..."
+            git reset --hard --quiet "origin/${GITOPS_BRANCH}"
+            sleep $((attempt * 3))
+          done
+          echo "::error::Không push được sau 5 lần thử"
+          exit 1

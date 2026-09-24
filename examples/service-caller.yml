@@ -1,0 +1,22 @@
+# Copy file này vào <service-repo>/.github/workflows/ci.yml — không cần sửa gì
+# nếu tên repo trùng tên service trong application-workload/services.yaml.
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  ci:
+    uses: VodyaSimp/ci-workflows/.github/workflows/service-ci.yml@v1
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
+    # with:
+    #   service-name: identity-service   # mặc định = tên repo
+    #   java-version: '21'
+    #   gradle-tasks: build
+    #   deploy: true                     # false = chỉ build/push image, không bump GitOps
