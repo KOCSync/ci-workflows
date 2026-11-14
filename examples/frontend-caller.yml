@@ -1,0 +1,25 @@
+# Copy file này vào <frontend-repo>/.github/workflows/ci.yml.
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  ci:
+    uses: VodyaSimp/ci-workflows/.github/workflows/frontend-ci.yml@main
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
+    with:
+      # Bật khi đã có env/dev/<repo>/values.yaml trong application-workload và secret GITOPS_TOKEN
+      deploy: false
+      # npm-scripts: lint            # script chạy trước build (vd "lint test")
+      # node-version: '22'
+      # base-path: /                 # path app được phục vụ trên domain
+      # build-env: |                 # chỉ giá trị public — bị nhúng vào JS
+      #   VITE_API_BASE_URL=/api/v1
+      #   VITE_ENABLE_MOCK=false

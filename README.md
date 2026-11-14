@@ -58,6 +58,39 @@ Secret: `GITOPS_TOKEN` (caller truyền bằng `secrets: inherit`). Output: `ima
    (tài khoản cá nhân không có secret dùng chung; chuyển sang GitHub Organization thì set 1 lần ở cấp org).
 3. **GHCR**: package mặc định private → cluster cần `imagePullSecrets`, hoặc đổi package sang public.
 
+## Frontend (`frontend-ci.yml`)
+
+Cho SPA build bằng Node + Vite (vd `ko-sync-website`). Luồng và job deploy giống hệt `service-ci.yml`,
+chỉ khác bước build và image:
+
+```
+PR → main   : npm ci → npm run lint → npm run build → docker build (không push)
+merge → main: như trên → push ghcr.io/<owner>/<repo>:<sha> → bump values.yaml (nếu deploy: true)
+```
+
+Repo frontend copy [`examples/frontend-caller.yml`](examples/frontend-caller.yml) vào `.github/workflows/ci.yml`.
+
+| Quy ước | Lý do |
+|---|---|
+| `package.json` + `package-lock.json` ở root | Cài bằng `npm ci` (đúng phiên bản trong lock) |
+| Script `build` ra thư mục `dist/` | Đổi bằng input `build-script`, `dist-dir` |
+| Biến `VITE_*` là giá trị public | Vite nhúng vào JS lúc build → không đặt secret; 1 image chỉ dùng cho 1 môi trường |
+
+Image: `nginxinc/nginx-unprivileged:1.27-alpine` (non-root, port 8080). Route không phải file tĩnh trả về
+`index.html` để router phía client xử lý; `assets/` (tên file có hash) cache 1 năm, `index.html` không cache.
+Repo có `Dockerfile` ở root thì workflow dùng file đó thay thế.
+
+| Input | Mặc định | Ý nghĩa |
+|---|---|---|
+| `service-name` | tên repo | Tên image / thư mục trong GitOps |
+| `node-version` | `22` | Node.js (Vite 7 cần >= 20.19) |
+| `npm-scripts` | `lint` | Script chạy trước build, cách nhau bằng dấu cách (vd `lint test`); rỗng = bỏ qua |
+| `build-script` | `build` | Script build |
+| `dist-dir` | `dist` | Thư mục output |
+| `base-path` | `/` | Path app được phục vụ (`vite build --base`); app ở path con thì router cũng phải đặt `basename` |
+| `build-env` | rỗng | Mỗi dòng `KEY=VALUE`, ghi vào `.env.production.local` (đè `.env.production`) |
+| `gitops-repo`, `gitops-branch`, `gitops-env`, `deploy` | như `service-ci.yml` | |
+
 ## Versioning
 
 Service luôn gọi `@v1`, không gọi `@main`, để 1 thay đổi ở đây không làm vỡ cả 9 service cùng lúc.
