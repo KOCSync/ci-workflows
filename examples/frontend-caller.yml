@@ -9,7 +9,7 @@ on:
 
 jobs:
   ci:
-    uses: VodyaSimp/ci-workflows/.github/workflows/frontend-ci.yml@main
+    uses: KOCSync/ci-workflows/.github/workflows/frontend-ci.yml@main
     permissions:
       contents: read
       packages: write
