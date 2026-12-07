@@ -12,7 +12,7 @@
 # Repo frontend gọi (xem examples/frontend-caller.yml):
 #   jobs:
 #     ci:
-#       uses: VodyaSimp/ci-workflows/.github/workflows/frontend-ci.yml@main
+#       uses: KOCSync/ci-workflows/.github/workflows/frontend-ci.yml@main
 #       permissions: { contents: read, packages: write }
 #       secrets: inherit
 
@@ -54,7 +54,7 @@ on:
       gitops-repo:
         description: Repo GitOps chứa values.yaml.
         type: string
-        default: VodyaSimp/application-workload
+        default: KOCSync/application-workload
       gitops-branch:
         description: Branch ArgoCD theo dõi trong repo GitOps.
         type: string
@@ -277,12 +277,14 @@ jobs:
         working-directory: gitops
         env:
           TAG: ${{ github.sha }}
+          IMAGE_OWNER: ${{ github.repository_owner }}
           GITOPS_ENV: ${{ inputs.gitops-env }}
           GITOPS_BRANCH: ${{ inputs.gitops-branch }}
           GITOPS_REPO: ${{ inputs.gitops-repo }}
         run: |
           set -euo pipefail
           FILE="env/${GITOPS_ENV}/${SERVICE_NAME}/values.yaml"
+          REGISTRY="ghcr.io/${IMAGE_OWNER,,}"
           if [ ! -f "$FILE" ]; then
             echo "::error::$FILE không tồn tại trong ${GITOPS_REPO} — thêm service vào services.yaml và tạo values.yaml trước"
             exit 1
@@ -293,7 +295,12 @@ jobs:
 
           for attempt in 1 2 3 4 5; do
             git pull --rebase --quiet origin "$GITOPS_BRANCH"
-            # Chỉ sửa đúng dòng `version:` để giữ nguyên comment/format (yq sẽ format lại cả file)
+            # Chuyển registry và tag trong cùng commit để workload luôn dùng image vừa publish.
+            if grep -q '^registry:' "$FILE"; then
+              sed -i -E "s|^registry:.*|registry: ${REGISTRY}|" "$FILE"
+            else
+              printf '\nregistry: %s\n' "$REGISTRY" >> "$FILE"
+            fi
             sed -i -E "s/^(version:[[:space:]]*)(\"[^\"]*\"|[^[:space:]#]+)/\1\"${TAG}\"/" "$FILE"
             if ! grep -q "^version:[[:space:]]*\"${TAG}\"" "$FILE"; then
               echo "::error::Không tìm thấy dòng 'version:' ở top-level của $FILE"

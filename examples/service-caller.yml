@@ -10,7 +10,7 @@ on:
 
 jobs:
   ci:
-    uses: VodyaSimp/ci-workflows/.github/workflows/service-ci.yml@v1
+    uses: KOCSync/ci-workflows/.github/workflows/service-ci.yml@v1
     permissions:
       contents: read
       packages: write

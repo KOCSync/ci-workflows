@@ -42,7 +42,7 @@ Workflow kiểm tra các điểm này ngay bước đầu và fail rõ ràng n�
 | `service-name` | tên repo | Tên service / image / thư mục trong GitOps |
 | `java-version` | `21` | JDK |
 | `gradle-tasks` | `build` | Task Gradle chạy ở bước build/test |
-| `gitops-repo` | `VodyaSimp/application-workload` | Repo GitOps |
+| `gitops-repo` | `KOCSync/application-workload` | Repo GitOps |
 | `gitops-branch` | `main` | Branch ArgoCD theo dõi |
 | `gitops-env` | `dev` | Môi trường auto-deploy khi merge |
 | `deploy` | `true` | `false` = chỉ build + push image, không bump GitOps |
